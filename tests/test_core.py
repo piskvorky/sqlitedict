@@ -101,6 +101,33 @@ class SqliteMiscTest(unittest.TestCase):
                 time.sleep(1)
                 assert current == ki.value, 'Will not read more after iterate stop'
 
+    def test_corrupted_db_raises_gracefully(self):
+        """Verify loading a corrupted file raises DatabaseError without uncaught thread errors or leaked handles."""
+        import sqlite3
+        import threading
+
+        thread_exceptions = []
+        orig_excepthook = threading.excepthook
+        threading.excepthook = lambda args: thread_exceptions.append(args)
+        try:
+            fd, fname = tempfile.mkstemp(prefix='sqlitedict-corrupt')
+            os.write(fd, b'not a sqlite database')
+            os.close(fd)
+            try:
+                for flag in ('c', 'w', 'r'):
+                    for autocommit in (False, True):
+                        with self.assertRaises(sqlite3.DatabaseError):
+                            SqliteDict(filename=fname, flag=flag, autocommit=autocommit)
+                conn = sqlitedict.SqliteMultithread(fname, autocommit=False, journal_mode='DELETE')
+                with self.assertRaises(sqlite3.DatabaseError):
+                    conn.check_raise_error()
+                conn.close()
+                self.assertEqual(thread_exceptions, [])
+            finally:
+                os.unlink(fname)
+        finally:
+            threading.excepthook = orig_excepthook
+
 
 class NamedSqliteDictCreateOrReuseTest(TempSqliteDictTest):
     """Verify default flag='c', and flag='n' of SqliteDict()."""

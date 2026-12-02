@@ -220,16 +220,21 @@ class SqliteDict(DictClass):
 
         logger.debug("opening Sqlite table %r in %r" % (tablename, filename))
         self.conn = self._new_conn()
-        if self.flag == 'r':
-            if self.tablename not in SqliteDict.get_tablenames(self.filename):
-                msg = 'Refusing to create a new table "%s" in read-only DB mode' % tablename
-                raise RuntimeError(msg)
-        else:
-            MAKE_TABLE = 'CREATE TABLE IF NOT EXISTS "%s" (key TEXT PRIMARY KEY, value BLOB)' % self.tablename
-            self.conn.execute(MAKE_TABLE)
-            self.conn.commit()
-        if flag == 'w':
-            self.clear()
+        try:
+            if self.flag == 'r':
+                self.conn.check_raise_error()
+                if self.tablename not in SqliteDict.get_tablenames(self.filename):
+                    msg = 'Refusing to create a new table "%s" in read-only DB mode' % tablename
+                    raise RuntimeError(msg)
+            else:
+                MAKE_TABLE = 'CREATE TABLE IF NOT EXISTS "%s" (key TEXT PRIMARY KEY, value BLOB)' % self.tablename
+                self.conn.execute(MAKE_TABLE)
+                self.conn.commit()
+            if flag == 'w':
+                self.clear()
+        except Exception:
+            self.close()
+            raise
 
     def _new_conn(self):
         return SqliteMultithread(
@@ -361,9 +366,12 @@ class SqliteDict(DictClass):
         if not os.path.isfile(filename):
             raise IOError('file %s does not exist' % (filename))
         GET_TABLENAMES = 'SELECT name FROM sqlite_master WHERE type="table"'
-        with sqlite3.connect(filename) as conn:
+        conn = sqlite3.connect(filename)
+        try:
             cursor = conn.execute(GET_TABLENAMES)
             res = cursor.fetchall()
+        finally:
+            conn.close()
 
         return [name[0] for name in res]
 
@@ -459,6 +467,7 @@ class SqliteMultithread(threading.Thread):
         self._lock = threading.Lock()
         self._lock.acquire()
         self.exception = None
+        self._stopped = False
 
         self.start()
 
@@ -486,6 +495,10 @@ class SqliteMultithread(threading.Thread):
         except Exception:
             self.log.exception("Failed to execute PRAGMA statements.")
             self.exception = sys.exc_info()
+            try:
+                conn.close()
+            except Exception:
+                pass
             raise
 
         return conn, cursor
@@ -496,7 +509,11 @@ class SqliteMultithread(threading.Thread):
         # self._lock is locked at this stage - see the initializer function.
         #
         try:
-            conn, cursor = self._connect()
+            try:
+                conn, cursor = self._connect()
+            except Exception:
+                self._stopped = True
+                return
         finally:
             self._lock.release()
 
@@ -573,6 +590,8 @@ class SqliteMultithread(threading.Thread):
 
         self.log.debug('received: %s, send: --no more--', req)
         conn.close()
+        with self._lock:
+            self._stopped = True
 
         _put(res_ref, _RESPONSE_NO_MORE)
 
@@ -647,6 +666,11 @@ class SqliteMultithread(threading.Thread):
         request is dequeued, and although you can iterate over the result normally
         (`for res in self.select(): ...`), the entire result will be in memory.
         """
+        with self._lock:
+            stopped = self._stopped
+        if stopped:
+            self.check_raise_error()
+            return
         res = Queue()  # results of the select will appear as items in this queue
         self.execute(req, arg, res)
         while True:
@@ -683,6 +707,12 @@ class SqliteMultithread(threading.Thread):
             # then there's nothing we can do anyway.
             self.reqs.put((_REQUEST_CLOSE, None, weakref.ref(Queue()), None))
         else:
+            with self._lock:
+                stopped = self._stopped
+            if stopped:
+                self.check_raise_error()
+                self.join()
+                return
             # we abuse 'select' to "iter" over a "--close--" statement so that we
             # can confirm the completion of close before joining the thread and
             # returning (by semaphore '--no more--'
