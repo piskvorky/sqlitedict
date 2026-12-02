@@ -371,8 +371,10 @@ class SqliteDict(DictClass):
         """
         Persist all data to disk.
 
-        When `blocking` is False, the commit command is queued, but the data is
-        not guaranteed persisted (default implication when autocommit=True).
+        When `blocking` is False, the commit command is only queued, so the data
+        is not guaranteed to be persisted immediately (for example, if an
+        exception occurs before it is dequeued). When `autocommit=True`,
+        `commit()` is called with `blocking=True` after each write operation.
         """
         if self.conn is not None:
             self.conn.commit(blocking)
@@ -383,10 +385,9 @@ class SqliteDict(DictClass):
             logger.debug("closing %s" % self)
         if hasattr(self, 'conn') and self.conn is not None:
             if self.conn.autocommit and not force:
-                # typically calls to commit are non-blocking when autocommit is
-                # used.  However, we need to block on close() to ensure any
-                # awaiting exceptions are handled and that all data is
-                # persisted to disk before returning.
+                # We need to block on close() to ensure any awaiting exceptions
+                # are handled and that all data is persisted to disk before
+                # returning.
                 self.conn.commit(blocking=True)
             self.conn.close(force=force)
             self.conn = None

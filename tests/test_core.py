@@ -63,9 +63,16 @@ class SqliteMiscTest(unittest.TestCase):
         """Coverage for non-blocking commit."""
         # given,
         with SqliteDict(autocommit=True) as d:
-            # exercise: the implicit commit is nonblocking
+            # exercise: explicit non-blocking commit
             d['key'] = 'value'
             d.commit(blocking=False)
+
+    def test_autocommit_blocking_behavior(self):
+        """Verify autocommit=True invokes blocking commits on write operations."""
+        with SqliteDict(autocommit=True) as d:
+            with patch.object(d.conn, 'commit', wraps=d.conn.commit) as mock_commit:
+                d['key'] = 'value'
+                mock_commit.assert_called_once_with(True)
 
     def test_cancel_iterate(self):
         import time
