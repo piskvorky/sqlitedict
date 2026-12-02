@@ -101,6 +101,35 @@ class SqliteMiscTest(unittest.TestCase):
                 time.sleep(1)
                 assert current == ki.value, 'Will not read more after iterate stop'
 
+    def test_executemany_uses_cursor_executemany(self):
+        """Verify SqliteMultithread.executemany delegates to cursor.executemany."""
+        with patch('sqlitedict.sqlite3') as mock_sqlite3:
+            cursor = mock_sqlite3.connect().cursor()
+            with SqliteDict() as d:
+                d.update({'a': 1, 'b': 2, 'c': 3})
+                d.commit()
+
+            cursor.executemany.assert_called_once()
+            sql, items = cursor.executemany.call_args[0]
+            self.assertEqual(sql, 'REPLACE INTO "unnamed" (key, value) VALUES (?, ?)')
+            self.assertEqual(len(list(items)), 3)
+
+    def test_executemany_autocommit_and_errors(self):
+        """Verify executemany works with generators, autocommit, and raises SQL errors."""
+        import sqlite3
+
+        with SqliteDict(autocommit=True) as d:
+            d.update((('k%d' % i, i) for i in range(5)))
+            self.assertEqual(len(d), 5)
+            self.assertEqual(d['k3'], 3)
+
+            d.update({})
+            self.assertEqual(len(d), 5)
+
+            d.conn.executemany('INVALID SQL ?', [('x',)])
+            with self.assertRaises(sqlite3.OperationalError):
+                d.commit()
+
 
 class NamedSqliteDictCreateOrReuseTest(TempSqliteDictTest):
     """Verify default flag='c', and flag='n' of SqliteDict()."""

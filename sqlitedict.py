@@ -74,6 +74,7 @@ logger = logging.getLogger(__name__)
 #
 # _REQUEST_CLOSE: request that the SQL connection be closed
 # _REQUEST_COMMIT: request that any changes be committed to the DB
+# _REQUEST_EXECUTEMANY: request that an SQL command run via cursor.executemany
 #
 # Responses are either SQL records (e.g. results of a SELECT) or the magic
 # _RESPONSE_NO_MORE command, which indicates nothing else will ever be written
@@ -81,6 +82,7 @@ logger = logging.getLogger(__name__)
 #
 _REQUEST_CLOSE = '--close--'
 _REQUEST_COMMIT = '--commit--'
+_REQUEST_EXECUTEMANY = '--executemany--'
 _RESPONSE_NO_MORE = '--no more--'
 
 #
@@ -518,7 +520,10 @@ class SqliteMultithread(threading.Thread):
                 _put(res_ref, _RESPONSE_NO_MORE)
             else:
                 try:
-                    cursor.execute(req, arg)
+                    if req == _REQUEST_EXECUTEMANY:
+                        cursor.executemany(arg[0], arg[1])
+                    else:
+                        cursor.execute(req, arg)
                 except Exception:
                     with self._lock:
                         self.exception = (e_type, e_value, e_tb) = sys.exc_info()
@@ -635,9 +640,8 @@ class SqliteMultithread(threading.Thread):
         self.reqs.put((req, arg or tuple(), res_ref, stack))
 
     def executemany(self, req, items):
-        for item in items:
-            self.execute(req, item)
-        self.check_raise_error()
+        """Queue a batch SQL command to be executed with `cursor.executemany`."""
+        self.execute(_REQUEST_EXECUTEMANY, (req, items))
 
     def select(self, req, arg=None):
         """
